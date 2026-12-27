@@ -43,9 +43,9 @@ nonisolated enum FirebaseAuthError: Error, LocalizedError {
 }
 
 protocol AuthTokenStore: Sendable {
-    nonisolated func load() -> AuthSession?
-    nonisolated func save(_ session: AuthSession)
-    nonisolated func clear()
+    func load() -> AuthSession?
+    func save(_ session: AuthSession)
+    func clear()
 }
 
 nonisolated final class KeychainTokenStore: AuthTokenStore {

@@ -207,11 +207,11 @@ final class GroceryViewModelTests: XCTestCase {
 
     // MARK: - Firebase Auth & Authenticated Sync Tests
 
-    private func makeHTTPResponse(url: URL, statusCode: Int) -> HTTPURLResponse {
+    private static func makeHTTPResponse(url: URL, statusCode: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
     }
 
-    private func sampleFirestoreListData() -> Data {
+    private static func sampleFirestoreListData() -> Data {
         let json = """
         {
           "documents": [
@@ -242,10 +242,10 @@ final class GroceryViewModelTests: XCTestCase {
             let url = request.url!
             if url.host == "identitytoolkit.googleapis.com" {
                 let body = #"{"idToken":"anon-id-1","refreshToken":"anon-refresh-1","expiresIn":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             if url.host == "firestore.googleapis.com" {
-                return (self.makeHTTPResponse(url: url, statusCode: 200), self.sampleFirestoreListData())
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Self.sampleFirestoreListData())
             }
             throw URLError(.badURL)
         }
@@ -281,10 +281,10 @@ final class GroceryViewModelTests: XCTestCase {
             let url = request.url!
             if url.host == "securetoken.googleapis.com" {
                 let body = #"{"id_token":"refreshed-id-2","refresh_token":"persisted-refresh-token-2","expires_in":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             if url.host == "firestore.googleapis.com" {
-                return (self.makeHTTPResponse(url: url, statusCode: 200), self.sampleFirestoreListData())
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Self.sampleFirestoreListData())
             }
             XCTFail("Unexpected host \(url.host ?? "nil") — anonymous sign-up should not be called")
             throw URLError(.badURL)
@@ -326,6 +326,8 @@ final class GroceryViewModelTests: XCTestCase {
         vm.toggleCompletion(item: vm.items[0])
         vm.moveToBottom(item: vm.items[0])
         await vm.flushPendingAndWait()
+        // Allow fire-and-forget flush tasks from enqueue() to settle while still offline
+        try await Task.sleep(nanoseconds: 50_000_000)
 
         // Edits remain queued while offline and do not trigger authError
         XCTAssertEqual(vm.pendingChanges.count, 2)
@@ -336,7 +338,7 @@ final class GroceryViewModelTests: XCTestCase {
         // Reconnect online
         MockURLProtocol.configure { request in
             let url = request.url!
-            return (self.makeHTTPResponse(url: url, statusCode: 200), Data("{}".utf8))
+            return (Self.makeHTTPResponse(url: url, statusCode: 200), Data("{}".utf8))
         }
 
         await vm.flushPendingAndWait()
@@ -372,13 +374,13 @@ final class GroceryViewModelTests: XCTestCase {
                 refreshCount += 1
                 lock.unlock()
                 let body = #"{"id_token":"coalesced-token","refresh_token":"refresh-token","expires_in":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             if url.host == "firestore.googleapis.com" {
                 if request.httpMethod == "PATCH" {
-                    return (self.makeHTTPResponse(url: url, statusCode: 200), Data("{}".utf8))
+                    return (Self.makeHTTPResponse(url: url, statusCode: 200), Data("{}".utf8))
                 }
-                return (self.makeHTTPResponse(url: url, statusCode: 200), self.sampleFirestoreListData())
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Self.sampleFirestoreListData())
             }
             throw URLError(.badURL)
         }
@@ -431,7 +433,7 @@ final class GroceryViewModelTests: XCTestCase {
             let url = request.url!
             if url.host == "securetoken.googleapis.com" {
                 let body = #"{"id_token":"fresh-token","refresh_token":"refresh-token","expires_in":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             if url.host == "firestore.googleapis.com" {
                 lock.lock()
@@ -440,10 +442,10 @@ final class GroceryViewModelTests: XCTestCase {
                 lock.unlock()
                 if attempt == 1 {
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer stale-token")
-                    return (self.makeHTTPResponse(url: url, statusCode: 401), Data("Unauthorized".utf8))
+                    return (Self.makeHTTPResponse(url: url, statusCode: 401), Data("Unauthorized".utf8))
                 }
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-token")
-                return (self.makeHTTPResponse(url: url, statusCode: 200), self.sampleFirestoreListData())
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Self.sampleFirestoreListData())
             }
             throw URLError(.badURL)
         }
@@ -475,13 +477,13 @@ final class GroceryViewModelTests: XCTestCase {
             let url = request.url!
             if url.host == "securetoken.googleapis.com" {
                 let body = #"{"id_token":"token-2","refresh_token":"refresh-token","expires_in":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             if url.host == "firestore.googleapis.com" {
                 lock.lock()
                 firestoreAttempts += 1
                 lock.unlock()
-                return (self.makeHTTPResponse(url: url, statusCode: 403), Data("PERMISSION_DENIED".utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 403), Data("PERMISSION_DENIED".utf8))
             }
             throw URLError(.badURL)
         }
@@ -520,11 +522,11 @@ final class GroceryViewModelTests: XCTestCase {
             let url = request.url!
             if url.host == "securetoken.googleapis.com" {
                 let errBody = #"{"error":{"code":400,"message":"TOKEN_EXPIRED"}}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 400), Data(errBody.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 400), Data(errBody.utf8))
             }
             if url.host == "identitytoolkit.googleapis.com" {
                 let body = #"{"idToken":"fresh-anon-id","refreshToken":"fresh-anon-refresh","expiresIn":"3600"}"#
-                return (self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), Data(body.utf8))
             }
             throw URLError(.badURL)
         }

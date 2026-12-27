@@ -2,7 +2,7 @@ import Foundation
 import Combine
 import SwiftUI
 
-enum FetchStatus: Equatable {
+nonisolated enum FetchStatus: Equatable, Sendable {
     case idle
     case loading
     case loaded(count: Int)
@@ -321,15 +321,15 @@ class GroceryViewModel: ObservableObject {
     }
 }
 
-struct PendingChange: Codable, Equatable {
-    enum Field: String, Codable { case isCompleted, order }
+nonisolated struct PendingChange: Codable, Equatable, Sendable {
+    enum Field: String, Codable, Sendable { case isCompleted, order }
     let itemId: String
     let field: Field
     var boolValue: Bool? = nil
     var intValue: Int? = nil
 }
 
-struct CacheSnapshot: Codable {
+nonisolated struct CacheSnapshot: Codable, Sendable {
     let items: [GroceryItem]
     let lastSynced: Date?
     let pending: [PendingChange]

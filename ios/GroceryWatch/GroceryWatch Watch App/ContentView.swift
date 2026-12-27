@@ -101,7 +101,7 @@ struct GroceryItemRow: View {
     }
 }
 
-struct SyncStatusPresentation {
+nonisolated struct SyncStatusPresentation {
     let fetchStatus: FetchStatus
     let lastSynced: Date?
 
