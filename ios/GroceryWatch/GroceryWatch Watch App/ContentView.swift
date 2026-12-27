@@ -48,6 +48,8 @@ struct GroceryItemRow: View {
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 10)
+            // Fill the full row height so the action color never shows above or below the row.
+            .frame(maxHeight: .infinity)
             .background(isCompleting ? Color.green : Self.rowColor)
             .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
             .contentShape(Rectangle())
