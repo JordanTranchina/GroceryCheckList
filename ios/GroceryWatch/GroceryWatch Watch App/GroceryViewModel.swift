@@ -20,6 +20,9 @@ class GroceryViewModel: ObservableObject {
     // Offline support: the last fetched list and unsent changes stay on the watch.
     @Published var lastSynced: Date?
     @Published private(set) var pendingChanges: [PendingChange] = []
+    /// The last change that the Undo banner can take back. Cleared after `undoDuration`.
+    @Published private(set) var undoAction: UndoAction?
+    static let undoDuration: TimeInterval = 4
     private let storeURL: URL?
 
     init(storeURL: URL? = GroceryViewModel.defaultStoreURL, autoFetch: Bool = true) {
@@ -190,8 +193,32 @@ class GroceryViewModel: ObservableObject {
         }
         
         enqueue(PendingChange(itemId: id, field: .isCompleted, boolValue: !item.isCompleted))
+        offerUndo(UndoAction(itemId: id, kind: .toggle(previous: item.isCompleted),
+                             message: item.isCompleted ? "Unchecked" : "Checked"))
     }
     
+    func offerUndo(_ action: UndoAction) {
+        undoAction = action
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.undoDuration) { [weak self] in
+            if self?.undoAction?.id == action.id { self?.undoAction = nil }
+        }
+    }
+
+    /// Takes back the last change. The reverse change goes through the same offline queue.
+    func undo() {
+        guard let action = undoAction,
+              let index = items.firstIndex(where: { $0.id == action.itemId }) else { return }
+        undoAction = nil
+        switch action.kind {
+        case .toggle(let previous):
+            items[index].isCompleted = previous
+            enqueue(PendingChange(itemId: action.itemId, field: .isCompleted, boolValue: previous))
+        case .move(let previousOrder):
+            items[index].order = previousOrder
+            enqueue(PendingChange(itemId: action.itemId, field: .order, intValue: previousOrder))
+        }
+    }
+
     func moveItem(from source: IndexSet, to destination: Int) {
         print("Reordering via REST not implemented yet")
     }
@@ -203,8 +230,11 @@ class GroceryViewModel: ObservableObject {
         
         guard let id = item.id, let index = items.firstIndex(where: { $0.id == id }) else { return }
         
+        let previousOrder = items[index].order
+
         // 2. Optimistic update
         items[index].order = newOrder
+        offerUndo(UndoAction(itemId: id, kind: .move(previousOrder: previousOrder), message: "Moved"))
         
         // 3. Save on the watch and send to Firestore (queued while offline)
         enqueue(PendingChange(itemId: id, field: .order, intValue: newOrder))

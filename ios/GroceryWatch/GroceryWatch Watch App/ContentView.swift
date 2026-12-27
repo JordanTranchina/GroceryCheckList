@@ -119,6 +119,13 @@ struct ContentView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let action = viewModel.undoAction {
+                UndoBanner(message: action.message, onUndo: viewModel.undo)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: viewModel.undoAction)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 viewModel.fetchItems()
