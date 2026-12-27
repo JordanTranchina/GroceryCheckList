@@ -14,6 +14,58 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Validate watchOS app icon
+        run: |
+          ICON="ios/GroceryWatch/GroceryWatch Watch App/Assets.xcassets/AppIcon.appiconset/Grocery Icon.png"
+          HAS_ALPHA=$(sips -g hasAlpha "$ICON" | awk '/hasAlpha:/ {print $2}')
+          if [ "$HAS_ALPHA" != "no" ]; then
+            echo "App icon must not have an alpha channel (sips hasAlpha=$HAS_ALPHA)" >&2
+            exit 1
+          fi
+          python3 - "$ICON" <<'PY'
+          import struct, sys
+
+          path = sys.argv[1]
+          with open(path, "rb") as f:
+              data = f.read()
+
+          if data[:8] != b"\x89PNG\r\n\x1a\n":
+              sys.exit(f"{path}: not a valid PNG file")
+
+          pos = 8
+          ihdr = None
+          chunks = []
+          while pos < len(data):
+              if pos + 8 > len(data):
+                  sys.exit(f"{path}: truncated PNG chunk header")
+              length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
+              if pos + 12 + length > len(data):
+                  sys.exit(f"{path}: truncated PNG chunk {ctype!r}")
+              cdata = data[pos + 8:pos + 8 + length]
+              chunks.append(ctype)
+              if ctype == b"IHDR":
+                  ihdr = struct.unpack(">IIBBBBB", cdata)
+              pos += 12 + length
+
+          if ihdr is None:
+              sys.exit(f"{path}: missing IHDR chunk")
+
+          width, height, bit_depth, color_type = ihdr[:4]
+          errors = []
+          if (width, height) != (1024, 1024):
+              errors.append(f"expected dimensions 1024x1024, got {width}x{height}")
+          if color_type != 2:
+              errors.append(f"expected color_type=2 (RGB), got {color_type}")
+          if bit_depth != 8:
+              errors.append(f"expected bit_depth=8, got {bit_depth}")
+          if b"tRNS" in chunks:
+              errors.append("found forbidden tRNS transparency chunk")
+
+          if errors:
+              sys.exit(f"{path}: " + "; ".join(errors))
+
+          print(f"Verified {path}: {width}x{height}, 8-bit RGB (color_type=2), no tRNS chunk, sips hasAlpha=no")
+          PY
       # Runner images change their simulator list over time, so a fixed
       # device name breaks. Pick an available Apple Watch on the newest runtime.
       - name: Pick watchOS simulator
