@@ -22,16 +22,18 @@ struct UndoBanner: View {
         Button(action: onUndo) {
             HStack(spacing: 6) {
                 Text(message)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white)
                 Text("Undo")
                     .fontWeight(.semibold)
-                    .foregroundStyle(Color.accentColor)
+                    // The app has no accent color set, so accentColor draws gray here. Green matches the check-off color.
+                    .foregroundStyle(Color.green)
             }
             .font(.system(size: 13))
             .lineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(Capsule().fill(Color(white: 0.2)))
+            .background(Capsule().fill(Color(white: 0.24)))
+            .overlay(Capsule().stroke(Color(white: 0.4), lineWidth: 0.5))
         }
         .buttonStyle(.plain)
         .frame(maxHeight: 32)

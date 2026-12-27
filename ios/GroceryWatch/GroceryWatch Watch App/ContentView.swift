@@ -123,6 +123,8 @@ struct ContentView: View {
             if let action = viewModel.undoAction {
                 UndoBanner(message: action.message, onUndo: viewModel.undo)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Sit in the bottom corner area, below the safe area, so the banner stays low on the screen.
+                    .ignoresSafeArea(edges: .bottom)
             }
         }
         .animation(.easeOut(duration: 0.2), value: viewModel.undoAction)
