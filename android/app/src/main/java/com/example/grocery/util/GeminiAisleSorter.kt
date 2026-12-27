@@ -13,7 +13,8 @@ class GeminiAisleSorter {
         apiKey = BuildConfig.GEMINI_API_KEY
     )
 
-    private val sectionPriority: Map<String, Int> = mapOf(
+    companion object {
+        private val sectionPriority: Map<String, Int> = mapOf(
         "BREAD" to 0,
         "PRODUCE" to 1,
         "DAIRY_SNACKS" to 2,
@@ -22,7 +23,32 @@ class GeminiAisleSorter {
         "CHEESE" to 5,
         "ALCOHOL" to 6,
         "OTHER" to Int.MAX_VALUE
-    )
+        )
+
+        /**
+         * Orders items by section. Uses the Gemini section first and, when Gemini gave
+         * none for an item (no network, bad key, quota), the section saved on the item.
+         * Ties keep the current order. Returns the sections to save, so a failed Gemini
+         * call never overwrites a saved section with OTHER.
+         */
+        internal fun arrangeBySection(
+            items: List<GroceryItem>,
+            classified: Map<String, String>
+        ): Pair<List<GroceryItem>, Map<String, String>> {
+            val sections = items.associate { item ->
+                item.name to (classified[item.name] ?: item.section.uppercase().ifBlank { "OTHER" })
+            }
+            // If no item has a known section, keep the current order. Do not sort A to Z.
+            if (sections.values.all { it == "OTHER" }) {
+                return Pair(items.sortedBy { it.order }, sections)
+            }
+            val sorted = items.sortedWith(
+                compareBy<GroceryItem> { sectionPriority[sections[it.name]] ?: Int.MAX_VALUE }
+                    .thenBy { it.order }
+            )
+            return Pair(sorted, sections)
+        }
+    }
 
     suspend fun sortItemsWithSections(items: List<GroceryItem>): Pair<List<GroceryItem>, Map<String, String>> {
         if (items.isEmpty()) return Pair(items, emptyMap())
@@ -34,22 +60,7 @@ class GeminiAisleSorter {
             emptyMap()
         }
 
-        // Use the Gemini result first. When Gemini gives no result for an item
-        // (for example, no network or a bad API key), use the section saved on the item.
-        val sections = items.associate { item ->
-            item.name to (classified[item.name] ?: item.section.uppercase().ifBlank { "OTHER" })
-        }
-
-        // If no item has a known section, keep the current order. Do not sort A to Z.
-        if (sections.values.all { it == "OTHER" }) {
-            return Pair(items, classified)
-        }
-
-        val sorted = items.sortedWith(
-            compareBy<GroceryItem> { sectionPriority[sections[it.name]] ?: Int.MAX_VALUE }
-                .thenBy { it.order }
-        )
-        return Pair(sorted, classified)
+        return arrangeBySection(items, classified)
     }
 
     suspend fun sortItems(items: List<GroceryItem>): List<GroceryItem> =
