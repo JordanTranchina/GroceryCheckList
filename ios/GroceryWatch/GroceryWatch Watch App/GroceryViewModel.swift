@@ -2,19 +2,25 @@ import Foundation
 import Combine
 import SwiftUI
 
-enum FetchStatus {
-    case idle, loading, loaded(count: Int), error(String)
+nonisolated enum FetchStatus: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded(count: Int)
+    case error(String)
+    case authError(String)
 }
 
 class GroceryViewModel: ObservableObject {
     @Published var items: [GroceryItem] = []
     @Published var fetchStatus: FetchStatus = .idle
-    
-    // Project ID from your GoogleService-Info.plist
-    private let projectId = "stable-dogfish-459214-c5"
+
+    // Project ID and API key loaded from GoogleService-Info.plist (with constant fallbacks)
+    private let projectId: String
     private let collectionName = "groceries"
-    private let apiKey = "AIzaSyDoGCMFzr4IwOP0pfF_VSnccm1nt-Vmees"
-    
+    private let apiKey: String
+    private let urlSession: URLSession
+    private let tokenProvider: any FirebaseTokenProviding
+
     private var isFetching = false
 
     // Offline support: the last fetched list and unsent changes stay on the watch.
@@ -25,7 +31,17 @@ class GroceryViewModel: ObservableObject {
     static let undoDuration: TimeInterval = 4
     private let storeURL: URL?
 
-    init(storeURL: URL? = GroceryViewModel.defaultStoreURL, autoFetch: Bool = true) {
+    init(
+        storeURL: URL? = GroceryViewModel.defaultStoreURL,
+        autoFetch: Bool = true,
+        urlSession: URLSession = .shared,
+        tokenProvider: (any FirebaseTokenProviding)? = nil
+    ) {
+        let config = FirebaseConfig.load()
+        self.projectId = config.projectId
+        self.apiKey = config.apiKey
+        self.urlSession = urlSession
+        self.tokenProvider = tokenProvider ?? FirebaseAuthClient(apiKey: config.apiKey, session: urlSession)
         self.storeURL = storeURL
         loadCache()
         if autoFetch {
@@ -60,6 +76,78 @@ class GroceryViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Authenticated Firestore requests
+
+    private enum RequestFailure: Error {
+        case network(Error)
+        case auth(String)
+    }
+
+    private func acquireToken(forceRefresh: Bool) async -> Result<String, RequestFailure> {
+        do {
+            let token = try await tokenProvider.validIDToken(forceRefresh: forceRefresh)
+            return .success(token)
+        } catch let authError as FirebaseAuthError {
+            switch authError {
+            case .network(let underlying):
+                return .failure(.network(underlying))
+            case .authFailed(let message), .invalidResponse(let message):
+                return .failure(.auth(message))
+            }
+        } catch {
+            return .failure(.network(error))
+        }
+    }
+
+    private func executeRequest(_ request: URLRequest, bearerToken: String) async -> Result<(Data, HTTPURLResponse), RequestFailure> {
+        var authorizedRequest = request
+        authorizedRequest.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+
+        do {
+            let (data, response) = try await urlSession.data(for: authorizedRequest)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                return .failure(.network(URLError(.badServerResponse)))
+            }
+            return .success((data, httpResponse))
+        } catch {
+            return .failure(.network(error))
+        }
+    }
+
+    private func performAuthenticatedRequest(_ request: URLRequest) async -> Result<(Data, HTTPURLResponse), RequestFailure> {
+        let initialToken: String
+        switch await acquireToken(forceRefresh: false) {
+        case .success(let token):
+            initialToken = token
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        let firstResult = await executeRequest(request, bearerToken: initialToken)
+        guard case .success((_, let firstResponse)) = firstResult,
+              firstResponse.statusCode == 401 || firstResponse.statusCode == 403 else {
+            return firstResult
+        }
+
+        // Force one token refresh and retry the request once on HTTP 401/403.
+        let refreshedToken: String
+        switch await acquireToken(forceRefresh: true) {
+        case .success(let token):
+            refreshedToken = token
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        let retryResult = await executeRequest(request, bearerToken: refreshedToken)
+        if case .success((let retryData, let retryResponse)) = retryResult,
+           retryResponse.statusCode == 401 || retryResponse.statusCode == 403 {
+            let body = String(data: retryData, encoding: .utf8) ?? ""
+            let suffix = body.isEmpty ? "" : ": \(body.prefix(120))"
+            return .failure(.auth("HTTP \(retryResponse.statusCode)\(suffix)"))
+        }
+        return retryResult
+    }
+
     // MARK: - Pending change queue
 
     func enqueue(_ change: PendingChange) {
@@ -84,21 +172,28 @@ class GroceryViewModel: ObservableObject {
     }
 
     func flushPending() {
-        for change in pendingChanges {
-            send(change) { [weak self] ok in
-                guard ok, let self = self else { return }
-                DispatchQueue.main.async {
-                    self.pendingChanges.removeAll { $0 == change }
-                    self.saveCache()
+        guard !pendingChanges.isEmpty else { return }
+        Task {
+            await flushPendingAndWait()
+        }
+    }
+
+    func flushPendingAndWait() async {
+        let changes = pendingChanges
+        guard !changes.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for change in changes {
+                group.addTask { @MainActor in
+                    await self.send(change)
                 }
             }
         }
     }
 
-    private func send(_ change: PendingChange, completion: @escaping (Bool) -> Void) {
+    private func send(_ change: PendingChange) async {
         let field = change.field.rawValue
         let urlString = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/\(collectionName)/\(change.itemId)?updateMask.fieldPaths=\(field)&key=\(apiKey)"
-        guard let url = URL(string: urlString) else { return completion(false) }
+        guard let url = URL(string: urlString) else { return }
 
         var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
@@ -110,70 +205,85 @@ class GroceryViewModel: ObservableObject {
         case .order: value = ["integerValue": "\(change.intValue ?? 0)"]
         }
         guard let body = try? JSONSerialization.data(withJSONObject: ["fields": [field: value]]) else {
-            return completion(false)
+            return
         }
         request.httpBody = body
 
-        URLSession.shared.dataTask(with: request) { _, response, error in
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            if let error = error { print("Sync error: \(error)") }
-            completion(error == nil && (200..<300).contains(status))
-        }.resume()
+        switch await performAuthenticatedRequest(request) {
+        case .success((_, let response)):
+            if (200..<300).contains(response.statusCode) {
+                pendingChanges.removeAll { $0 == change }
+                saveCache()
+            } else {
+                print("Sync error: HTTP \(response.statusCode)")
+            }
+        case .failure(.auth(let message)):
+            print("Sync auth error: \(message)")
+            fetchStatus = .authError(message)
+        case .failure(.network(let error)):
+            print("Sync error: \(error)")
+        }
     }
 
     func fetchItems() {
         guard !isFetching else { return }
+        isFetching = true
+        fetchStatus = .loading
+        Task {
+            await runFetch()
+        }
+    }
+
+    func fetchItemsAndWait() async {
+        guard !isFetching else { return }
+        isFetching = true
+        fetchStatus = .loading
+        await runFetch()
+    }
+
+    private func runFetch() async {
+        defer { isFetching = false }
         flushPending()
-        
+
         let urlString = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/\(collectionName)?key=\(apiKey)"
         guard let url = URL(string: urlString) else { return }
-        
-        isFetching = true
-        DispatchQueue.main.async { self.fetchStatus = .loading }
-        
-        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
-            defer { self?.isFetching = false }
-            
-            if let error = error {
-                let msg = error.localizedDescription
-                print("Network error: \(msg)")
-                DispatchQueue.main.async {
-                    self?.fetchStatus = .error("Network: \(msg)")
-                }
-                return
-            }
-            
-            let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
-            guard let data = data, httpStatus == 200 else {
-                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "(no body)"
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+
+        switch await performAuthenticatedRequest(request) {
+        case .failure(.network(let error)):
+            let msg = error.localizedDescription
+            print("Network error: \(msg)")
+            fetchStatus = .error("Network: \(msg)")
+        case .failure(.auth(let message)):
+            print("Auth error: \(message)")
+            fetchStatus = .authError(message)
+        case .success((let data, let httpResponse)):
+            let httpStatus = httpResponse.statusCode
+            guard httpStatus == 200 else {
+                let body = String(data: data, encoding: .utf8) ?? "(no body)"
                 let msg = "HTTP \(httpStatus): \(body.prefix(120))"
                 print("Bad response: \(msg)")
                 // Don't show confusing 429 parsing errors if it still happens, just show rate limit message
                 let errorMsg = httpStatus == 429 ? "Rate limit reached. Trying again soon." : msg
-                DispatchQueue.main.async {
-                    self?.fetchStatus = .error(errorMsg)
-                }
+                fetchStatus = .error(errorMsg)
                 return
             }
-            
+
             do {
                 let result = try JSONDecoder().decode(FirestoreResponse.self, from: data)
                 let decoded = (result.documents ?? []).compactMap { $0.toGroceryItem() }
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.items = self.applyPending(to: decoded)
-                    self.lastSynced = Date()
-                    self.fetchStatus = .loaded(count: decoded.count)
-                    self.saveCache()
-                }
+                items = applyPending(to: decoded)
+                lastSynced = Date()
+                fetchStatus = .loaded(count: decoded.count)
+                saveCache()
             } catch {
                 let msg = "Decode: \(error)"
                 print(msg)
-                DispatchQueue.main.async {
-                    self?.fetchStatus = .error(msg)
-                }
+                fetchStatus = .error(msg)
             }
-        }.resume()
+        }
     }
     
     var activeItems: [GroceryItem] {
@@ -241,15 +351,15 @@ class GroceryViewModel: ObservableObject {
     }
 }
 
-struct PendingChange: Codable, Equatable {
-    enum Field: String, Codable { case isCompleted, order }
+nonisolated struct PendingChange: Codable, Equatable, Sendable {
+    enum Field: String, Codable, Sendable { case isCompleted, order }
     let itemId: String
     let field: Field
     var boolValue: Bool? = nil
     var intValue: Int? = nil
 }
 
-struct CacheSnapshot: Codable {
+nonisolated struct CacheSnapshot: Codable, Sendable {
     let items: [GroceryItem]
     let lastSynced: Date?
     let pending: [PendingChange]

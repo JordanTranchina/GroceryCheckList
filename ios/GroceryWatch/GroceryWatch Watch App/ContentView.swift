@@ -121,6 +121,43 @@ struct GroceryItemRow: View {
     }
 }
 
+nonisolated struct SyncStatusPresentation {
+    let fetchStatus: FetchStatus
+    let lastSynced: Date?
+
+    var icon: String {
+        switch fetchStatus {
+        case .idle:            return "clock"
+        case .loading:         return "arrow.trianglehead.clockwise"
+        case .loaded:          return "checkmark.circle.fill"
+        case .authError:       return "exclamationmark.triangle.fill"
+        case .error:           return lastSynced == nil ? "exclamationmark.triangle.fill" : "wifi.slash"
+        }
+    }
+
+    var color: Color {
+        switch fetchStatus {
+        case .idle, .loading:  return .gray
+        case .loaded:          return .green
+        case .authError:       return .red
+        case .error:           return lastSynced == nil ? .red : .orange
+        }
+    }
+
+    var text: String {
+        switch fetchStatus {
+        case .idle:            return "Not started"
+        case .loading:         return "Loading…"
+        case .loaded(let n):   return "✓ \(n) items loaded — tap to refresh"
+        case .authError(let msg):
+            return "Sign-in error: \(msg)"
+        case .error(let msg):
+            guard let synced = lastSynced else { return msg }
+            return "Offline — showing list from \(synced.formatted(date: .omitted, time: .shortened))"
+        }
+    }
+}
+
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var viewModel = GroceryViewModel()
@@ -155,31 +192,13 @@ struct ContentView: View {
         }
     }
     
-    var statusIcon: String {
-        switch viewModel.fetchStatus {
-        case .idle:            return "clock"
-        case .loading:         return "arrow.trianglehead.clockwise"
-        case .loaded:          return "checkmark.circle.fill"
-        case .error:           return viewModel.lastSynced == nil ? "exclamationmark.triangle.fill" : "wifi.slash"
-        }
+    private var statusPresentation: SyncStatusPresentation {
+        SyncStatusPresentation(fetchStatus: viewModel.fetchStatus, lastSynced: viewModel.lastSynced)
     }
-    var statusColor: Color {
-        switch viewModel.fetchStatus {
-        case .idle, .loading:  return .gray
-        case .loaded:          return .green
-        case .error:           return viewModel.lastSynced == nil ? .red : .orange
-        }
-    }
-    var statusText: String {
-        switch viewModel.fetchStatus {
-        case .idle:            return "Not started"
-        case .loading:         return "Loading…"
-        case .loaded(let n):   return "✓ \(n) items loaded — tap to refresh"
-        case .error(let msg):
-            guard let synced = viewModel.lastSynced else { return msg }
-            return "Offline — showing list from \(synced.formatted(date: .omitted, time: .shortened))"
-        }
-    }
+
+    var statusIcon: String { statusPresentation.icon }
+    var statusColor: Color { statusPresentation.color }
+    var statusText: String { statusPresentation.text }
 
     var pendingText: String? {
         let n = viewModel.pendingChanges.count
