@@ -116,6 +116,20 @@ fun GroceryListScreen(
     var isSortingInProgress by remember { mutableStateOf(false) }
     var showDeleteAllConfirmation by remember { mutableStateOf(false) }
 
+    // Small Undo pill at the bottom. The id restarts the timer for each new change.
+    var undoMessage by remember { mutableStateOf<String?>(null) }
+    var undoId by remember { mutableStateOf(0) }
+    fun offerUndo(message: String) {
+        undoMessage = message
+        undoId++
+    }
+    androidx.compose.runtime.LaunchedEffect(undoId) {
+        if (undoMessage != null) {
+            kotlinx.coroutines.delay(UNDO_DURATION_MS)
+            undoMessage = null
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -200,11 +214,11 @@ fun GroceryListScreen(
             )
         }
 
+        Box(modifier = modifier.fillMaxSize().padding(innerPadding)) {
         LazyColumn(
             state = state.listState,
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .reorderable(state)
         ) {
             // Active Items Section
@@ -215,12 +229,14 @@ fun GroceryListScreen(
                             when (dismissValue) {
                                 SwipeToDismissBoxValue.EndToStart -> {
                                     repository.deleteItem(item)
+                                    offerUndo("Deleted")
                                     activeItems = activeItems.filter { i -> i.id != item.id }
                                     if (selectedItemId == item.id) selectedItemId = null
                                     true
                                 }
                                 SwipeToDismissBoxValue.StartToEnd -> {
                                     repository.toggleCompletion(item)
+                                    offerUndo("Checked")
                                     activeItems = activeItems.filter { i -> i.id != item.id }
                                     if (selectedItemId == item.id) selectedItemId = null
                                     true
@@ -288,10 +304,12 @@ fun GroceryListScreen(
                                 item = item,
                                 onToggle = { 
                                     repository.toggleCompletion(it)
+                                    offerUndo("Checked")
                                     activeItems = activeItems.filter { i -> i.id != it.id }
                                 },
                                 onDelete = { 
                                     repository.deleteItem(it)
+                                    offerUndo("Deleted")
                                     activeItems = activeItems.filter { i -> i.id != it.id }
                                     if (selectedItemId == it.id) selectedItemId = null
                                 },
@@ -367,8 +385,14 @@ fun GroceryListScreen(
                     ) {
                          GroceryItemRow(
                             item = item,
-                            onToggle = { repository.toggleCompletion(it) },
-                            onDelete = { repository.deleteItem(it) },
+                            onToggle = {
+                                repository.toggleCompletion(it)
+                                offerUndo("Unchecked")
+                            },
+                            onDelete = {
+                                repository.deleteItem(it)
+                                offerUndo("Deleted")
+                            },
                             onNameChange = { item, newName -> 
                                 repository.updateName(item, newName)
                             },
@@ -378,6 +402,20 @@ fun GroceryListScreen(
                         )
                     }
                 }
+            }
+        }
+
+            undoMessage?.let { message ->
+                UndoPill(
+                    message = message,
+                    onUndo = {
+                        repository.undoLastAction()
+                        undoMessage = null
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp)
+                )
             }
         }
     }
