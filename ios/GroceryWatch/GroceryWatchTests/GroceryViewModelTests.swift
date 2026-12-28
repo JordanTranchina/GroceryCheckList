@@ -205,6 +205,22 @@ final class GroceryViewModelTests: XCTestCase {
         XCTAssertLessThanOrEqual(toggles.count, 1)
     }
 
+    func testUndoToggle() {
+        let item = viewModel.items[0]
+        viewModel.toggleCompletion(item: item)
+        XCTAssertNotNil(viewModel.undoAction)
+        viewModel.undo()
+        XCTAssertFalse(viewModel.items[0].isCompleted)
+        XCTAssertNil(viewModel.undoAction)
+    }
+
+    func testUndoMoveToBottom() {
+        let item = viewModel.items[0]
+        viewModel.moveToBottom(item: item)
+        viewModel.undo()
+        XCTAssertEqual(viewModel.items[0].order, 1)
+    }
+
     // MARK: - Firebase Auth & Authenticated Sync Tests
 
     private static func makeHTTPResponse(url: URL, statusCode: Int) -> HTTPURLResponse {

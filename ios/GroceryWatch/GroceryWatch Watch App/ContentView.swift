@@ -1,6 +1,16 @@
 import SwiftUI
 import WatchKit
 
+/// Swipe distances for the watch row. Change them here to tune the feel.
+enum SwipeTuning {
+    /// The finger must move this far before the row moves, so a scroll never starts a swipe.
+    static let startDistance: CGFloat = 12
+    /// Release past this distance to commit. The color shows only once the row is past it.
+    static let commitPoint: CGFloat = 60
+    /// How much the row follows the finger past the commit point (rubber band).
+    static let overshoot: CGFloat = 0.35
+}
+
 struct GroceryItemRow: View {
     let item: GroceryItem
     let onToggle: (GroceryItem) -> Void
@@ -8,28 +18,31 @@ struct GroceryItemRow: View {
     
     @State private var offset: CGFloat = 0
     @State private var isCompleting = false
+    /// nil until the drag picks a direction; false means a vertical move, which the row ignores.
+    @State private var isHorizontal: Bool?
 
-    static let revealPoint: CGFloat = 30
-    static let commitPoint: CGFloat = 70
-    static let fadeDistance: CGFloat = 15
     static let iconWidth: CGFloat = 24
+    static let cornerRadius: CGFloat = 12
+    // Opaque row color, close to the system list platter. The row must be opaque so the
+    // action color shows only in the strip the row uncovers, not through the text.
+    static let rowColor = Color(red: 0.13, green: 0.13, blue: 0.14)
+
+    private var isPastCommit: Bool { abs(offset) >= SwipeTuning.commitPoint }
     
     var body: some View {
         ZStack {
-            // Background Layer for Swipe Actions.
-            // The color stays hidden until the row passes revealPoint, then fades in.
-            // The icon's outer edge sits at commitPoint, so a fully uncovered icon means release will commit.
-            if abs(offset) > Self.revealPoint {
+            // Background layer: gray while the swipe is short, the action color once release will commit.
+            if offset != 0 {
                 ZStack(alignment: offset > 0 ? .leading : .trailing) {
-                    (offset > 0 ? Color.green : Color.blue)
-                    Image(systemName: offset > 0 ? "checkmark" : "arrow.bottom.to.line")
+                    isPastCommit ? (offset > 0 ? Color.green : Color.blue) : Color(white: 0.35)
+                    Image(systemName: offset > 0 ? "checkmark" : "arrow.down.to.line")
                         .font(.title3)
                         .foregroundColor(.white)
                         .frame(width: Self.iconWidth)
-                        .scaleEffect(abs(offset) >= Self.commitPoint ? 1.0 : 0.7)
-                        .padding(offset > 0 ? .leading : .trailing, Self.commitPoint - Self.iconWidth)
+                        .scaleEffect(isPastCommit ? 1.1 : 0.75)
+                        .padding(.horizontal, 12)
                 }
-                .opacity(Double(min(1, (abs(offset) - Self.revealPoint) / Self.fadeDistance)))
+                .animation(.easeOut(duration: 0.12), value: isPastCommit)
             }
 
             // Content Layer
@@ -43,61 +56,68 @@ struct GroceryItemRow: View {
                 Spacer()
             }
             .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            // Fill the full row height so the action color never shows above or below the row.
+            .frame(maxHeight: .infinity)
+            .background(isCompleting ? Color.green : Self.rowColor)
+            .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
             .contentShape(Rectangle())
-            // Independent Tap Gesture
+            // A tap anywhere on the row, checkbox included, still checks the item off.
             .onTapGesture {
                 if !item.isCompleted {
-                    // Trigger visual feedback
                     withAnimation {
                         isCompleting = true
                     }
-                    
-                    // Delay actual toggle to show the green flash
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         onToggle(item)
-                        // Reset state for when/if the row is reused or item comes back
                         isCompleting = false
                     }
                 } else {
-                    // Immediate toggle for unchecking (moving back to To Buy)
                      onToggle(item)
                 }
             }
-            // Drag Gesture for Swipe Actions
             .offset(x: offset)
             .gesture(
-                DragGesture()
+                DragGesture(minimumDistance: SwipeTuning.startDistance)
                     .onChanged { gesture in
-                        // Add some resistance or limit
-                        let newOffset = gesture.translation.width
-                        if (abs(offset) < Self.commitPoint) != (abs(newOffset) < Self.commitPoint) {
+                        let dx = gesture.translation.width
+                        let dy = gesture.translation.height
+                        if isHorizontal == nil {
+                            isHorizontal = abs(dx) > abs(dy) * 1.5
+                        }
+                        guard isHorizontal == true else { return }
+
+                        // Measure from where the swipe started, so the row does not jump by startDistance.
+                        let travel = max(0, abs(dx) - SwipeTuning.startDistance)
+                        let commit = SwipeTuning.commitPoint
+                        let distance = travel > commit ? commit + (travel - commit) * SwipeTuning.overshoot : travel
+                        let newOffset = dx < 0 ? -distance : distance
+
+                        if (abs(offset) >= commit) != (abs(newOffset) >= commit) {
                             WKInterfaceDevice.current().play(.click)
                         }
-                        withAnimation(.interactiveSpring()) {
-                            offset = newOffset
-                        }
+                        offset = newOffset
                     }
-                    .onEnded { gesture in
-                        withAnimation(.spring()) {
-                            if offset >= Self.commitPoint {
-                                // Threshold met: Complete
-                                onToggle(item)
-                                offset = 0
-                            } else if offset <= -Self.commitPoint {
-                                // Threshold met: Move to Bottom
-                                onMoveToBottom(item)
-                                offset = 0
-                            } else {
-                                // Reset
-                                offset = 0
-                            }
+                    .onEnded { _ in
+                        defer { isHorizontal = nil }
+                        guard isPastCommit else {
+                            withAnimation(.spring()) { offset = 0 }
+                            return
+                        }
+                        // Slide the row off, then do the action, so the row does not spring back first.
+                        let toRight = offset > 0
+                        withAnimation(.easeIn(duration: 0.18)) { offset = toRight ? 220 : -220 }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            if toRight { onToggle(item) } else { onMoveToBottom(item) }
+                            offset = 0
                         }
                     }
             )
         }
-        .listRowBackground(
-            isCompleting ? Color.green : nil
-        )
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
+        // The row draws its own background, so the list platter must not show behind it.
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
     }
 }
 
@@ -156,6 +176,15 @@ struct ContentView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let action = viewModel.undoAction {
+                UndoBanner(message: action.message, onUndo: viewModel.undo)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Sit in the bottom corner area, below the safe area, so the banner stays low on the screen.
+                    .ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: viewModel.undoAction)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 viewModel.fetchItems()

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -56,10 +57,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.foundation.background
 import com.example.grocery.R
 import com.example.grocery.data.GroceryRepository
@@ -115,6 +112,20 @@ fun GroceryListScreen(
 
     var isSortingInProgress by remember { mutableStateOf(false) }
     var showDeleteAllConfirmation by remember { mutableStateOf(false) }
+
+    // Small Undo pill at the bottom. The id restarts the timer for each new change.
+    var undoMessage by remember { mutableStateOf<String?>(null) }
+    var undoId by remember { mutableStateOf(0) }
+    fun offerUndo(message: String) {
+        undoMessage = message
+        undoId++
+    }
+    androidx.compose.runtime.LaunchedEffect(undoId) {
+        if (undoMessage != null) {
+            kotlinx.coroutines.delay(UNDO_DURATION_MS)
+            undoMessage = null
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -200,82 +211,34 @@ fun GroceryListScreen(
             )
         }
 
+        Box(modifier = modifier.fillMaxSize().padding(innerPadding)) {
         LazyColumn(
             state = state.listState,
-            modifier = modifier
+            modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .reorderable(state)
         ) {
             // Active Items Section
             items(activeItems, key = { it.id }) { item ->
                 ReorderableItem(state, key = item.id) { isDragging ->
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { dismissValue ->
-                            when (dismissValue) {
-                                SwipeToDismissBoxValue.EndToStart -> {
-                                    repository.deleteItem(item)
-                                    activeItems = activeItems.filter { i -> i.id != item.id }
-                                    if (selectedItemId == item.id) selectedItemId = null
-                                    true
-                                }
-                                SwipeToDismissBoxValue.StartToEnd -> {
-                                    repository.toggleCompletion(item)
-                                    activeItems = activeItems.filter { i -> i.id != item.id }
-                                    if (selectedItemId == item.id) selectedItemId = null
-                                    true
-                                }
-                                else -> false
-                            }
+                    SwipeRow(
+                        onSwipeRight = {
+                            repository.toggleCompletion(item)
+                            offerUndo("Checked")
+                            activeItems = activeItems.filter { i -> i.id != item.id }
+                            if (selectedItemId == item.id) selectedItemId = null
                         },
-                        positionalThreshold = { totalDistance -> totalDistance * SWIPE_COMMIT_FRACTION }
-                    )
-
-                    SwipeToDismissBox(
-                        state = dismissState,
-                        enableDismissFromStartToEnd = true,
-                        enableDismissFromEndToStart = true,
-                        backgroundContent = {
-                            // Same ratios as the watch (30 pt reveal, 70 pt commit on a ~185 pt row):
-                            // the color stays hidden until the reveal point, then fades in.
-                            androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val width = constraints.maxWidth.toFloat()
-                                val offset = kotlin.math.abs(runCatching { dismissState.requireOffset() }.getOrDefault(0f))
-                                val revealAlpha = ((offset - width * SWIPE_REVEAL_FRACTION) / (width * SWIPE_FADE_FRACTION)).coerceIn(0f, 1f)
-                                val color = when (dismissState.dismissDirection) {
-                                    SwipeToDismissBoxValue.StartToEnd -> Color(0xFF4CAF50)
-                                    SwipeToDismissBoxValue.EndToStart -> Color(0xFFE53935)
-                                    else -> Color.Transparent
-                                }
-                                val alignment = when (dismissState.dismissDirection) {
-                                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-                                    SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                                    else -> Alignment.Center
-                                }
-                                val icon = when (dismissState.dismissDirection) {
-                                    SwipeToDismissBoxValue.StartToEnd -> Icons.Default.Check
-                                    SwipeToDismissBoxValue.EndToStart -> Icons.Default.Close
-                                    else -> null
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(color.copy(alpha = color.alpha * revealAlpha))
-                                        .padding(horizontal = 20.dp),
-                                    contentAlignment = alignment
-                                ) {
-                                    if (icon != null && revealAlpha > 0f) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = "Action",
-                                            tint = Color.White.copy(alpha = revealAlpha)
-                                        )
-                                    }
-                                }
-                            }
+                        onSwipeLeft = {
+                            repository.deleteItem(item)
+                            offerUndo("Deleted")
+                            activeItems = activeItems.filter { i -> i.id != item.id }
+                            if (selectedItemId == item.id) selectedItemId = null
                         },
-                        content = {
+                        rightColor = Color(0xFF2E7D32),
+                        rightIcon = Icons.Default.Check,
+                        leftColor = Color(0xFFC62828),
+                        leftIcon = Icons.Default.Delete
+                    ) {
                              val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
                              androidx.compose.runtime.LaunchedEffect(item.id, focusedItemId) {
                                  if (focusedItemId == item.id) {
@@ -288,10 +251,12 @@ fun GroceryListScreen(
                                 item = item,
                                 onToggle = { 
                                     repository.toggleCompletion(it)
+                                    offerUndo("Checked")
                                     activeItems = activeItems.filter { i -> i.id != it.id }
                                 },
                                 onDelete = { 
                                     repository.deleteItem(it)
+                                    offerUndo("Deleted")
                                     activeItems = activeItems.filter { i -> i.id != it.id }
                                     if (selectedItemId == it.id) selectedItemId = null
                                 },
@@ -316,8 +281,7 @@ fun GroceryListScreen(
                                     .padding(vertical = if(isDragging) 4.dp else 0.dp),
                                 dragModifier = Modifier.detectReorderAfterLongPress(state)
                             )
-                        }
-                    )
+                    }
                 }
             }
 
@@ -367,8 +331,14 @@ fun GroceryListScreen(
                     ) {
                          GroceryItemRow(
                             item = item,
-                            onToggle = { repository.toggleCompletion(it) },
-                            onDelete = { repository.deleteItem(it) },
+                            onToggle = {
+                                repository.toggleCompletion(it)
+                                offerUndo("Unchecked")
+                            },
+                            onDelete = {
+                                repository.deleteItem(it)
+                                offerUndo("Deleted")
+                            },
                             onNameChange = { item, newName -> 
                                 repository.updateName(item, newName)
                             },
@@ -378,6 +348,20 @@ fun GroceryListScreen(
                         )
                     }
                 }
+            }
+        }
+
+            undoMessage?.let { message ->
+                UndoPill(
+                    message = message,
+                    onUndo = {
+                        repository.undoLastAction()
+                        undoMessage = null
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp)
+                )
             }
         }
     }
@@ -408,7 +392,3 @@ fun AddListButton(
     }
 }
 
-// Swipe thresholds as fractions of row width. They match the watch: 30 pt reveal and 70 pt commit on a ~185 pt row.
-private const val SWIPE_REVEAL_FRACTION = 30f / 185f
-private const val SWIPE_COMMIT_FRACTION = 70f / 185f
-private const val SWIPE_FADE_FRACTION = 15f / 185f
